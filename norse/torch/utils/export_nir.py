@@ -31,11 +31,18 @@ def _norse_to_nir_mapping_dict(
 ) -> typing.Dict[torch.nn.Module, typing.Callable[[torch.nn.Module], nir.NIRNode]]:
     norse_map = {}
 
+    # Projections
+
     def _map_conv2d(module: torch.nn.Conv2d):
+        bias = (
+            module.bias.detach().numpy()
+            if module.bias is not None
+            else np.zeros(module.weight.shape[0], dtype=np.float32)
+        )
         return nir.Conv2d(
             input_shape=None,
-            weight=module.weight.detach(),
-            bias=module.bias.detach(),
+            weight=module.weight.detach().numpy(),
+            bias=bias,
             stride=module.stride,
             padding=module.padding,
             dilation=module.dilation,
@@ -44,72 +51,160 @@ def _norse_to_nir_mapping_dict(
 
     norse_map[torch.nn.Conv2d] = _map_conv2d
 
-    def _map_cuba_lif(module: nir.CubaLIF):
-        shape = module.p.tau_mem_inv.shape
+    def _map_conv1d(module: torch.nn.Conv1d):
+        return nir.Conv1d(
+            input_shape=None,
+            weight=module.weight.detach().numpy(),
+            bias=(
+                module.bias.detach().numpy()
+                if module.bias is not None
+                else np.zeros(module.weight.shape[0])
+            ),
+            stride=module.stride,
+            padding=module.padding,
+            dilation=module.dilation,
+            groups=module.groups,
+        )
+
+    norse_map[torch.nn.Conv1d] = _map_conv1d
+
+    def _map_linear(module: torch.nn.Linear):
+        if module.bias is None:
+            return nir.Linear(module.weight.detach().numpy())
+        else:
+            return nir.Affine(
+                module.weight.detach().numpy(), module.bias.detach().numpy()
+            )
+
+    norse_map[torch.nn.Linear] = _map_linear
+
+    def _map_flatten(module: torch.nn.Flatten):
+        # The Flatten node usually skips one dimension and starts at dimension 1.
+        # This is because the batch dimension is not being flattened. However, NIR
+        # doesn't include the batch dimension in its input/output shapes, which is
+        # why we subtract 1 from the start dimension and end dimension.
+        return nir.Flatten(
+            input_type=None,
+            start_dim=(
+                module.start_dim - 1 if module.start_dim > 0 else module.start_dim
+            ),
+            end_dim=module.end_dim - 1 if module.end_dim > 0 else module.end_dim,
+        )
+
+    norse_map[torch.nn.Flatten] = _map_flatten
+
+    def _pool_param(value):
+        """Normalize an int|tuple pooling parameter to the (H, W) array NIR declares."""
+        if isinstance(value, (tuple, list)):
+            return np.array(value, dtype=np.int64)
+        return np.array([value, value], dtype=np.int64)
+
+    def _map_avgpool2d(module: torch.nn.AvgPool2d):
+        # nir.AvgPool2d declares kernel_size/stride/padding as (H, W) arrays,
+        # whereas torch keeps them as int|tuple.
+        return nir.AvgPool2d(
+            kernel_size=_pool_param(module.kernel_size),
+            stride=_pool_param(module.stride),
+            padding=_pool_param(module.padding),
+        )
+
+    norse_map[torch.nn.AvgPool2d] = _map_avgpool2d
+
+    # Neurons
+
+    def _map_cuba_lif(module: norse.torch.LIFCell):
+        shape = torch.broadcast_shapes(
+            module.p.tau_mem_inv.shape,
+            module.p.tau_syn_inv.shape,
+            module.p.v_th.shape,
+            module.p.v_leak.shape,
+            module.p.v_reset.shape,
+        )
         return nir.CubaLIF(
             tau_mem=time_scaling_factor
             / _align_shapes(
-                module.p.tau_mem_inv.detach(), shape, "tau_syn"
-            ),  # Invert time constant
+                module.p.tau_mem_inv.detach(), shape, "tau_mem"
+            ).numpy(),  # Invert time constant
             tau_syn=time_scaling_factor
             / _align_shapes(
                 module.p.tau_syn_inv.detach(), shape, "tau_syn"
-            ),  # Invert time constant
-            v_threshold=_align_shapes(module.p.v_th.detach(), shape, "v_th"),
-            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak"),
-            r=np.ones_like(module.p.v_leak.detach()),
-            w_in=np.ones_like(module.p.v_leak.detach()),
-            v_reset=_align_shapes(module.p.v_reset.detach(), shape, "v_reset"),
+            ).numpy(),  # Invert time constant
+            v_reset=_align_shapes(module.p.v_reset.detach(), shape, "v_reset").numpy(),
+            v_threshold=_align_shapes(module.p.v_th.detach(), shape, "v_th").numpy(),
+            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
+            r=np.ones(tuple(shape), dtype=np.float32),
+            w_in=np.ones(tuple(shape), dtype=np.float32),
         )
 
     norse_map[norse.torch.LIFCell] = _map_cuba_lif
 
-    def _map_lif_box(module: norse.torch.LIFBoxCell):
+    def _map_leaky_integrator(module: norse.torch.LICell):
         shape = module.p.tau_mem_inv.shape
+        return nir.CubaLI(
+            tau_mem=time_scaling_factor
+            / _align_shapes(
+                module.p.tau_mem_inv.detach(), shape, "tau_mem"
+            ).numpy(),  # Invert time constant
+            tau_syn=time_scaling_factor
+            / _align_shapes(
+                module.p.tau_syn_inv.detach(), shape, "tau_syn"
+            ).numpy(),  # Invert time constant
+            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
+            r=np.ones_like(module.p.v_leak.detach().numpy()),
+            w_in=np.ones_like(module.p.v_leak.detach().numpy()),
+        )
+
+    norse_map[norse.torch.LICell] = _map_leaky_integrator
+
+    def _map_lif_box(module: norse.torch.LIFBoxCell):
+        shape = torch.broadcast_shapes(
+            module.p.tau_mem_inv.shape,
+            module.p.v_th.shape,
+            module.p.v_leak.shape,
+            module.p.v_reset.shape,
+        )
         return nir.LIF(
             tau=time_scaling_factor
             / _align_shapes(
                 module.p.tau_mem_inv.detach(), shape, "tau"
-            ),  # Invert time constant
-            v_threshold=_align_shapes(module.p.v_th.detach(), shape, "v_th"),
-            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak"),
-            r=torch.ones_like(module.p.v_leak.detach()),
-            v_reset=_align_shapes(module.p.v_reset.detach(), shape, "v_reset"),
+            ).numpy(),  # Invert time constant
+            v_threshold=_align_shapes(module.p.v_th.detach(), shape, "v_th").numpy(),
+            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
+            r=np.ones(tuple(shape), dtype=np.float32),
+            v_reset=_align_shapes(module.p.v_reset.detach(), shape, "v_reset").numpy(),
         )
 
     norse_map[norse.torch.LIFBoxCell] = _map_lif_box
 
     def _map_li_box(module: norse.torch.LIBoxCell):
-        shape = module.p.tau_mem_inv.shape
+        shape = torch.broadcast_shapes(
+            module.p.tau_mem_inv.shape,
+            module.p.v_leak.shape,
+        )
         return nir.LI(
             tau=time_scaling_factor
             / _align_shapes(
                 module.p.tau_mem_inv.detach(), shape, "tau_mem_inv"
-            ),  # Invert time constant
-            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak"),
-            r=torch.ones_like(module.p.v_leak.detach()),
+            ).numpy(),  # Invert time constant
+            v_leak=_align_shapes(module.p.v_leak.detach(), shape, "v_leak").numpy(),
+            r=np.ones(tuple(shape), dtype=np.float32),
         )
 
     norse_map[norse.torch.LIBoxCell] = _map_li_box
 
     def _map_iaf(module: norse.torch.IAFCell):
+        shape = torch.broadcast_shapes(
+            module.p.v_th.shape,
+            module.p.v_reset.shape,
+        )
+        v_threshold = _align_shapes(module.p.v_th.detach(), shape, "v_th").numpy()
         return nir.IF(
-            r=torch.ones_like(module.p.v_th.detach()),
-            v_threshold=module.p.v_th.detach(),
-            v_reset=_align_shapes(
-                module.p.v_reset.detach(), module.p.v_th.shape, "v_reset"
-            ),
+            r=np.ones_like(v_threshold),
+            v_threshold=v_threshold,
+            v_reset=_align_shapes(module.p.v_reset.detach(), shape, "v_reset").numpy(),
         )
 
     norse_map[norse.torch.IAFCell] = _map_iaf
-
-    def _map_linear(module: torch.nn.Linear):
-        if module.bias is None:
-            return nir.Linear(module.weight.detach())
-        else:
-            return nir.Affine(module.weight.detach(), module.bias.detach())
-
-    norse_map[torch.nn.Linear] = _map_linear
 
     return norse_map
 
@@ -149,6 +244,21 @@ def to_nir(
         )
 
     mapping_dict = _norse_to_nir_mapping_dict(time_scaling_factor=time_scaling_factor)
+
+    # Define stateful modules that return (output, state) tuples
+    # These modules need special handling during tracing
+    stateful_modules = {
+        norse.torch.LIFCell,
+        norse.torch.LIFBoxCell,
+        norse.torch.LICell,
+        norse.torch.LIBoxCell,
+        norse.torch.IAFCell,
+    }
+
     return nirtorch.torch_to_nir(
-        module=module, module_map=mapping_dict, type_check=type_check
+        module=module,
+        module_map=mapping_dict,
+        type_check=type_check,
+        stateful_modules=stateful_modules,
+        concrete_args={"state": None},
     )

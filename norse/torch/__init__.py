@@ -129,6 +129,11 @@ from norse.torch.functional.regularization import (
     spike_accumulator,
     voltage_accumulator,
 )
+from norse.torch.functional.synops import (
+    linear_synops_accumulator,
+    conv_synops_accumulator,
+    synops_accumulator,
+)
 from norse.torch.functional.stdp_sensor import (
     STDPSensorParameters,
     STDPSensorState,
@@ -173,6 +178,14 @@ from norse.torch.functional.izhikevich import (
     izhikevich_recurrent_step,
 )
 
+from norse.torch.functional.scale_space import (
+    exponential_tau_mem_inv,
+    geometric_time_constants,
+    geometric_variance_ladder,
+    mu_from_per_step_leak,
+    per_step_leak,
+    stable_cascade_depth,
+)
 from norse.torch.functional.receptive_field import (
     gaussian_kernel,
     spatial_receptive_field,
@@ -187,7 +200,6 @@ from norse.torch.functional.tsodyks_makram import (
     TsodyksMakramState,
     stp_step,
 )
-
 
 ################################################
 ### MODELS
@@ -205,7 +217,6 @@ from norse.torch.models.vgg import (
     vgg19_bn,
 )
 from norse.torch.models.mobilenet import MobileNetV2, mobilenet_v2
-
 
 ################################################
 ### MODULES
@@ -299,6 +310,7 @@ from norse.torch.module.lsnn import (
     LSNNState,
 )
 from norse.torch.module.regularization import RegularizationCell
+from norse.torch.module.synops import SynOpsCounter
 from norse.torch.module.sequential import (
     SequentialState,
     RecurrentSequential,
@@ -318,6 +330,12 @@ from norse.torch.module.receptive_field import (
     TemporalReceptiveField,
 )
 from norse.torch.module.spikes_to_times_decoder import SpikesToTimesDecoder
+from norse.torch.module.wavelet import (
+    DifferenceOfExponentials,
+    DifferenceOfTimeCausalKernels,
+    SpikingDifferenceOfExponentials,
+    SpikingDifferenceOfTimeCausalKernels,
+)
 
 ################################################
 ### UTILS
@@ -525,11 +543,26 @@ __all__ = [
     # Receptive fields
     "gaussian_kernel",
     "spatial_receptive_field",
+    # Temporal scale-space and wavelets
+    "DifferenceOfExponentials",
+    "DifferenceOfTimeCausalKernels",
+    "SpikingDifferenceOfExponentials",
+    "SpikingDifferenceOfTimeCausalKernels",
+    "exponential_tau_mem_inv",
+    "geometric_time_constants",
+    "geometric_variance_ladder",
+    "mu_from_per_step_leak",
+    "per_step_leak",
+    "stable_cascade_depth",
     "spatial_receptive_fields_with_derivatives",
     # Regularization
     "regularize_step",
     "spike_accumulator",
     "voltage_accumulator",
+    # SynOps
+    "linear_synops_accumulator",
+    "conv_synops_accumulator",
+    "synops_accumulator",
     # Reset
     "ResetMethod",
     "reset_value",
@@ -648,6 +681,7 @@ __all__ = [
     "LSNNParameters",
     "LSNNState",
     "RegularizationCell",
+    "SynOpsCounter",
     "SequentialState",
     "RecurrentSequential",
     "RecurrentSequentialState",
